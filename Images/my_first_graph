@@ -1,0 +1,7 @@
+digraph {
+	A [label=Start]
+	B [label=Processing]
+	C [label=End]
+	A -> B [label=begin]
+	B -> C [label=finish]
+}

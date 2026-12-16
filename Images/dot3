@@ -1,0 +1,10 @@
+digraph {
+	s1 [label=""]
+	s2 [label=""]
+	m [label="a1,b1,b2"]
+	c [label=""]
+	s1 -> m [label=L1]
+	s2 -> m [label=L2]
+	m -> c [label=L3]
+	m -> m [label=L4]
+}

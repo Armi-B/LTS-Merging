@@ -1,0 +1,360 @@
+import copy
+import random
+import itertools
+import numpy as np
+
+MIN_INIT_TUPEL = 2
+ELITISIM_RATE = 0.02
+CROSS_OVER_RATE = 0.4
+MUTATION_RATE = 0.01
+ALPHA = 1#0.01
+BETA = 0.05#0.007
+GAMMA = 0.5#0.05
+EPS=1e-6
+
+def initialize_pop(lts1_state_number, lts2_state_number, population_size):
+
+    max_possible = min(lts1_state_number, lts2_state_number)
+    min_possible = min(lts1_state_number, lts2_state_number, MIN_INIT_TUPEL)
+    max_init_size = max(min_possible, int( max_possible))
+
+    population = []
+
+    for i in range(population_size):
+        r = random.random()
+
+        # --- Size policy ---
+        if r < 0.2:
+            # near-empty
+            size = random.randint(0, 2)
+        elif r < 0.6:
+            # small
+            size = random.randint(1, max_init_size // 2 + 1)
+        else:
+            # medium
+            size = random.randint(max_init_size // 2 + 1, max_init_size)
+
+        chromosome = initialize_chromosome(lts1_state_number,lts2_state_number, size)
+        population.append(chromosome)
+
+    return population
+
+def initialize_chromosome(lts1_state_number, lts2_state_number, chromosome_size):
+
+    chromosome = set()
+
+    while len(chromosome) < chromosome_size:
+        s1 = random.randrange(lts1_state_number)
+        s2 = random.randrange(lts2_state_number)
+        chromosome.add((s1, s2))
+
+    return list(chromosome)
+
+def selection(chromosomes, fitnesses, elitism_rate=ELITISIM_RATE):
+    n = len(chromosomes)
+    elite_count = max(2, int(elitism_rate * n))
+
+    # --- Elitism ---
+    sorted_idx = sorted(range(n), key=lambda i: fitnesses[i], reverse=True)
+    new_population = [chromosomes[i][:] for i in sorted_idx[:elite_count]]
+
+    # --- Roulette Wheel ---
+    total_fitness = sum(fitnesses)
+
+    # Safety: all zero or negative fitness
+    if total_fitness <= 0:
+        probs = [1 / n] * n
+    else:
+        probs = [f / total_fitness for f in fitnesses]
+
+    cumulative_probs = list(itertools.accumulate(probs))
+
+    def roulette_pick():
+        r = random.random()
+        for i, cp in enumerate(cumulative_probs):
+            if r <= cp:
+                return chromosomes[i][:]
+        return chromosomes[-1][:]  # fallback
+
+    while len(new_population) < n:
+        new_population.append(roulette_pick())
+
+    return new_population
+
+def cross_over(chromosomes):
+    random.shuffle(chromosomes)
+
+    for i in range(0, len(chromosomes) - 1, 2):
+        if not does_it_cross_over():
+            continue
+
+        p1 = set(chromosomes[i])
+        p2 = set(chromosomes[i + 1])
+
+        if not p1 or not p2:
+            continue
+
+        union = list(p1 | p2)
+
+        min_size = min(len(p1), len(p2))
+        max_size = max(len(p1), len(p2))
+
+        child_size = random.randint(min_size, max_size)
+        child_size = min(child_size, len(union))
+
+        child1 = random.sample(union, child_size)
+        child2 = random.sample(union, child_size)
+
+        chromosomes[i] = child1
+        chromosomes[i + 1] = child2
+
+def does_it_cross_over():
+    return random.random() <= CROSS_OVER_RATE
+
+def mutation(chromosomes, states_A, states_B):
+    for ch in chromosomes:
+        if not does_it_mutate():
+            continue
+
+        op = random.random()
+
+        # ------------------
+        # 1) REMOVE
+        # ------------------
+        if op < 0.20 and len(ch) > 0:
+            idx = random.randrange(len(ch))
+            ch.pop(idx)
+
+        # ------------------
+        # 2) MODIFY
+        # ------------------
+        elif op < 0.60 and len(ch) > 0:
+            idx = random.randrange(len(ch))
+            a, b = ch[idx]
+
+            if random.random() < 0.5:
+                # change A, keep B
+                a = random.choice(states_A)
+            else:
+                # change B, keep A
+                b = random.choice(states_B)
+
+            ch[idx] = (a, b)
+
+        # ------------------
+        # 3) ADD
+        # ------------------
+        else:
+            a = random.choice(states_A)
+            b = random.choice(states_B)
+            ch.append((a, b))
+
+def does_it_mutate():
+    return random.random() <= MUTATION_RATE
+
+def similarity_v1(state1, state2):
+
+    state1_incoming_labels = set(state1.get_incoming_transition_labels())
+    state1_outgoing_labels = set(state1.get_outgoing_transition_labels())
+    state2_incoming_labels = set(state2.get_incoming_transition_labels())
+    state2_outgoing_labels = set(state2.get_outgoing_transition_labels())
+    
+    matching_incoming = len(state1_incoming_labels & state2_incoming_labels)
+    matching_outgoing = len(state1_outgoing_labels & state2_outgoing_labels)
+    
+    total_incoming = len(state1_incoming_labels | state2_incoming_labels)
+    total_outgoing = len(state1_outgoing_labels | state2_outgoing_labels)
+    total_adjacent_transitions = total_incoming + total_outgoing
+    
+    if total_adjacent_transitions == 0:
+        return 1.0
+    
+    similarity = (matching_incoming + matching_outgoing + EPS) / total_adjacent_transitions
+    return similarity
+
+def count_transition_reducing_couples(lts1, lts2, match_set):
+    count = 0
+
+    for s1_idx, s2_idx in match_set:
+        s1 = lts1.states[s1_idx]
+        s2 = lts2.states[s2_idx]
+
+        common_labels = (
+            set(s1.outgoing_transitions.keys())
+            & set(s2.outgoing_transitions.keys())
+        )
+
+        for label in common_labels:
+            q1_id = s1.outgoing_transitions[label]
+            q2_id = s2.outgoing_transitions[label]
+
+            q1_idx = next(i for i, st in enumerate(lts1.states) if st.id == q1_id)
+            q2_idx = next(i for i, st in enumerate(lts2.states) if st.id == q2_id)
+
+            if (q1_idx, q2_idx) in match_set:
+                count += 1
+                break
+
+    return count
+
+def normalize(value, max_value, eps=EPS):
+    if max_value == 0:
+        raise Exception("Zero Max Value for Normalize")
+    return (value + eps) / (max_value + eps)
+
+def fitness_function_v4(lts1, lts2, match_map, similarity_cache, alpha=ALPHA, beta=BETA, gamma=GAMMA):
+    if similarity_cache is None:
+        similarity_cache = {}
+
+    if not match_map:
+        return EPS, similarity_cache
+
+    unique_match_set = set(match_map)
+
+    init_pair = (
+        lts1.get_initial_state_index(),
+        lts2.get_initial_state_index()
+    )
+
+    if init_pair not in unique_match_set:
+        unique_match_set.add(init_pair)
+
+    # --------------------
+    # Local Quality
+    # --------------------
+    total_similarity = 0.0
+
+    for a_idx, b_idx in unique_match_set:
+        state_a = lts1.states[a_idx]
+        state_b = lts2.states[b_idx]
+
+        key = (state_a.id, state_b.id)
+
+        if key in similarity_cache:
+            sim = similarity_cache[key]
+        else:
+            sim = similarity_v1(state_a, state_b)
+            similarity_cache[key] = sim
+
+        total_similarity += sim
+
+    local_quality = total_similarity / len(unique_match_set)
+    local_quality = local_quality ** gamma
+
+    # --------------------
+    # Structural Quality
+    # --------------------
+    size = len(unique_match_set)
+
+    transition_reduction = count_transition_reducing_couples(
+        lts1, lts2, unique_match_set
+    )
+
+    max_size = len(lts1.states) * len(lts2.states)
+
+    lts1_transitions = sum(len(st.outgoing_transitions) for st in lts1.states)
+    lts2_transitions = sum(len(st.outgoing_transitions) for st in lts2.states)
+    max_transition = min(lts1_transitions, lts2_transitions)
+
+    size_norm = normalize(size, max_size)
+    transition_norm = normalize(transition_reduction, max_transition)
+
+    structural_quality = (size_norm ** alpha) * (transition_norm ** beta)
+
+    # --------------------
+    # Final Fitness V4
+    # --------------------
+    fitness = local_quality * structural_quality
+
+    return fitness, similarity_cache
+
+def evaluate_population_v4(population, lts1, lts2, similarity_cache):
+    fitnesses = []
+
+    for ch in population:
+        fitness, similarity_cache = fitness_function_v4(
+            lts1,
+            lts2,
+            ch,
+            similarity_cache=similarity_cache
+        )
+        fitnesses.append(fitness)
+
+    return fitnesses
+    
+def GA_main(
+    similarity_cache,
+    lts1,
+    lts2,
+    population_size,
+    generations,
+    alpha=ALPHA,
+    beta=BETA,
+    gamma=GAMMA
+):
+    lts1_states = lts1.states
+    lts2_states = lts2.states
+
+    # -------- Initialization --------
+    population = initialize_pop(
+        lts1_state_number=len(lts1_states),
+        lts2_state_number=len(lts2_states),
+        population_size=population_size,
+    )
+
+    best_chromosome = None
+    best_fitness = -1.0
+
+    print("Starting GA with:")
+    print(f"  LTS1 states: {len(lts1_states)}")
+    print(f"  LTS2 states: {len(lts2_states)}")
+    print(f"  Population size: {population_size}")
+    print(f"  Generations: {generations}")
+    print(f"  alpha={alpha}, beta={beta}, gamma={gamma}")
+    print()
+
+    # -------- Main GA Loop --------
+    for gen in range(generations):
+
+        # -------- Evaluation --------
+        fitnesses = evaluate_population_v4(
+            population,
+            lts1,
+            lts2,
+            similarity_cache
+        )
+
+
+        # -------- Track Global Best --------
+        for i, fitness in enumerate(fitnesses):
+            if fitness > best_fitness:
+                best_fitness = fitness
+                best_chromosome = population[i].copy()
+
+        # -------- Selection --------
+        if max(fitnesses) > 0:
+            population = selection(
+                population,
+                fitnesses
+            )
+
+        # -------- Crossover --------
+        cross_over(population)
+
+        # -------- Mutation --------
+        mutation(
+            population,
+            states_A=list(range(len(lts1_states))),
+            states_B=list(range(len(lts2_states)))
+        )
+
+        # -------- Logging --------
+        if gen == 0 or (gen + 1) % 10 == 0:
+            avg_fitness = sum(fitnesses) / len(fitnesses)
+            print(
+                f"Generation {gen+1}: "
+                f"Best fitness = {best_fitness:.4f}, "
+                f"Avg fitness = {avg_fitness:.4f}"
+            )
+
+    return best_chromosome, best_fitness
